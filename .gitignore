@@ -21,9 +21,8 @@ checkpoints/
 runs/
 *.pth
 
-# HDF5 files: track train_top_6m via Git LFS, ignore everything else
+# HDF5 files
 *.h5
-!dataset/train_top_6m/*.h5
 
 # MacOS/Linux
 .DS_Store
