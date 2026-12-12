@@ -8,7 +8,7 @@ import os
 import math
 import random
 import asyncio
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from concurrent.futures import ThreadPoolExecutor
 
 # Ensure parent directory is in sys.path to import local modules
@@ -26,6 +26,8 @@ from model.alphazero_net_v1 import AlphaZeroNetV1
 from model.alphazero_net import AlphaZeroNet
 from env.encoder import Encoder, MOVE_TO_INDEX, NUM_MOVES
 from api.mcts_inference import search_mcts
+from Chess_expertSys.chess_expert.fuzzy_expert import evaluate as evaluate_expert
+from Chess_expertSys.chess_expert.mcts import search as search_expert
 
 # ─── Concurrency & Compute Configurations ────────────────────────────────────
 MAX_CONCURRENT_TASKS = int(os.environ.get("CHESS_CONCURRENT_TASKS", 2))
@@ -177,6 +179,7 @@ class ChessMoveRequest(BaseModel):
     move_history: Optional[List[str]] = Field(default=None, description="Optional history of SAN/UCI moves played.")
     player_move: Optional[str] = Field(default=None, description="Optional move from the player (SAN or UCI).")
     model: Optional[str] = Field(default=None, description="Model key to use for evaluation.")
+    engine: Literal["rl", "expert", "hybrid"] = Field(default="rl", description="Move engine: RL checkpoint, fuzzy expert system, or a blend of both.")
     difficulty: Optional[int] = Field(default=3, ge=1, le=4, description="Difficulty levels: 1 (Direct Policy - No MCTS), 2 (MCTS 100 sims), 3 (MCTS 300 sims), 4 (MCTS 800 sims).")
 
 class ChessMoveResponse(BaseModel):
@@ -194,6 +197,7 @@ class ChessMoveResponse(BaseModel):
 class AIFirstRequest(BaseModel):
     fen: str = Field(default=chess.STARTING_FEN, description="Board position in FEN notation.")
     model: Optional[str] = Field(default=None, description="Model key to use.")
+    engine: Literal["rl", "expert", "hybrid"] = Field(default="rl", description="Move engine: RL checkpoint, fuzzy expert system, or a blend of both.")
     difficulty: Optional[int] = Field(default=3, ge=1, le=4, description="Difficulty levels: 1 to 4.")
 
 class LegalMovesRequest(BaseModel):
@@ -224,7 +228,7 @@ def push_move_robust(board: chess.Board, move_str: str) -> chess.Move:
     raise ValueError(f"Move '{move_str}' is invalid or illegal.")
 
 # ─── Core AI Move Solver ─────────────────────────────────────────────────────
-def get_ai_move(board: chess.Board, difficulty: int = 3, model_key: str = None) -> tuple[Optional[str], float, list]:
+def _get_rl_move(board: chess.Board, difficulty: int = 3, model_key: str = None) -> tuple[Optional[str], float, list]:
     legal = list(board.legal_moves)
     if not legal:
         return None, 0.0, []
@@ -311,6 +315,66 @@ def get_ai_move(board: chess.Board, difficulty: int = 3, model_key: str = None) 
     chosen_uci = legal_moves_map[legal_indices[chosen_idx]]
     return chosen_uci, value_score, top_moves
 
+
+def _get_expert_move(board: chess.Board, difficulty: int) -> tuple[Optional[str], float, list]:
+    simulations_map = {1: 50, 2: 100, 3: 300, 4: 800}
+    result = search_expert(board, simulations=simulations_map.get(difficulty, 300))
+    if result is None:
+        return None, 0.0, []
+
+    candidates = [
+        {
+            "uci": move.uci(),
+            "san": board.san(move),
+            "prob": float(visits),
+        }
+        for move, visits, _ in result.candidates
+    ]
+    total_visits = sum(candidate["prob"] for candidate in candidates)
+    if total_visits:
+        for candidate in candidates:
+            candidate["prob"] /= total_visits
+    return result.move.uci(), result.score, candidates
+
+
+def get_ai_move(
+    board: chess.Board,
+    difficulty: int = 3,
+    model_key: str = None,
+    engine: str = "rl",
+) -> tuple[Optional[str], float, list]:
+    if engine == "expert":
+        return _get_expert_move(board, difficulty)
+
+    rl_move, rl_value, rl_candidates = _get_rl_move(board, difficulty, model_key)
+    if engine != "hybrid" or rl_move is None:
+        return rl_move, rl_value, rl_candidates
+
+    expert_move, _, expert_candidates = _get_expert_move(board, difficulty)
+    if expert_move is None:
+        return rl_move, rl_value, rl_candidates
+
+    def normalized(candidates: list) -> dict[str, float]:
+        weights = {candidate["uci"]: max(0.0, candidate["prob"]) for candidate in candidates}
+        total = sum(weights.values())
+        return {uci: weight / total for uci, weight in weights.items()} if total else {}
+
+    rl_weights = normalized(rl_candidates)
+    expert_weights = normalized(expert_candidates)
+    combined = {
+        uci: 0.5 * rl_weights.get(uci, 0.0) + 0.5 * expert_weights.get(uci, 0.0)
+        for uci in rl_weights.keys() | expert_weights.keys()
+    }
+    ranked = sorted(combined, key=combined.get, reverse=True)[:5]
+    candidates = []
+    for uci in ranked:
+        move = chess.Move.from_uci(uci)
+        candidates.append({"uci": uci, "san": board.san(move), "prob": combined[uci]})
+    chosen = max(combined, key=combined.get)
+    # Blend the RL value estimate with the expert's root-position evaluation.
+    expert_root_value, _ = evaluate_expert(board, board.turn)
+    return chosen, 0.5 * rl_value + 0.5 * expert_root_value, candidates
+
 # ─── FastAPI Endpoints ───────────────────────────────────────────────────────
 @app.get("/api/status", response_model=StatusResponse)
 async def get_status():
@@ -345,6 +409,18 @@ async def list_models():
     # Sort models by Elo rating in increasing order
     result.sort(key=lambda x: _ELO.get(x.key, 1500))
     return ModelsListResponse(models=result, default=DEFAULT_MODEL)
+
+
+@app.get("/api/engines")
+async def list_engines():
+    return {
+        "default": "rl",
+        "engines": [
+            {"key": "rl", "description": "Loaded reinforcement-learning checkpoint with policy/value inference and MCTS."},
+            {"key": "expert", "description": "Hand-authored fuzzy chess rules with adversarial MCTS."},
+            {"key": "hybrid", "description": "Equal blend of RL and expert candidate rankings."},
+        ],
+    }
 
 @app.post("/api/move", response_model=ChessMoveResponse)
 async def make_move(req: ChessMoveRequest = Body(...)):
@@ -409,7 +485,7 @@ async def make_move(req: ChessMoveRequest = Body(...)):
         async with gpu_semaphore:
             loop = asyncio.get_running_loop()
             ai_uci, evaluation, top_moves_list = await loop.run_in_executor(
-                chess_executor, get_ai_move, board, difficulty, model_key
+                chess_executor, get_ai_move, board, difficulty, model_key, req.engine
             )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI Move generation error: {str(e)}")
@@ -467,7 +543,7 @@ async def ai_move_first(req: AIFirstRequest = Body(...)):
         async with gpu_semaphore:
             loop = asyncio.get_running_loop()
             ai_uci, evaluation, top_moves_list = await loop.run_in_executor(
-                chess_executor, get_ai_move, board, difficulty, model_key
+                chess_executor, get_ai_move, board, difficulty, model_key, req.engine
             )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI Move generation error: {str(e)}")

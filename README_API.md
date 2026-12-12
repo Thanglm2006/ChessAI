@@ -102,7 +102,14 @@ Once running, you can explore the interactive API dashboard (OpenAPI / Swagger U
   }
   ```
 
-### C. Request AI Move (Stateless playing)
+### C. List Move Engines
+* **Method:** `GET`
+* **Route:** `/api/engines`
+* **Purpose:** Lists the available move generators: `rl`, `expert`, and `hybrid`.
+
+The default is `rl`, preserving the existing checkpoint-backed behavior. `expert` uses the hand-authored fuzzy rules and expert MCTS in `Chess_expertSys`. `hybrid` runs both searches and gives equal weight to their candidate rankings, so it takes longer than either engine alone.
+
+### D. Request AI Move (Stateless playing)
 * **Method:** `POST`
 * **Route:** `/api/move`
 * **Purpose:** Submit player's move or full board status, and receive the calculated AI move response.
@@ -112,7 +119,8 @@ Once running, you can explore the interactive API dashboard (OpenAPI / Swagger U
     "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     "player_move": "e4",            // Supports UCI ("e2e4") or SAN ("e4")
     "model": "best_model",          // Checkpoint key
-    "difficulty": 3                 // 1 (Random), 2 (Medium), 3 (Hard), 4 (MCTS Expert)
+    "engine": "hybrid",             // "rl" (default), "expert", or "hybrid"
+    "difficulty": 3                 // RL: 1 (direct policy), 2-4 (increasing MCTS); expert: 1-4 (50-800 simulations)
   }
   ```
 * **Response Body:**
@@ -134,7 +142,7 @@ Once running, you can explore the interactive API dashboard (OpenAPI / Swagger U
   }
   ```
 
-### D. Request AI Move First
+### E. Request AI Move First
 * **Method:** `POST`
 * **Route:** `/api/ai-move-first`
 * **Purpose:** Triggered when the AI plays as White and makes the opening move or is configured to move first on a custom board.
@@ -143,6 +151,7 @@ Once running, you can explore the interactive API dashboard (OpenAPI / Swagger U
   {
     "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     "model": "best_model",
+    "engine": "expert",
     "difficulty": 3
   }
   ```
@@ -176,6 +185,7 @@ def make_ai_move(fen, player_move, model="best_model", difficulty=3):
         "fen": fen,
         "player_move": player_move,
         "model": model,
+        "engine": "hybrid",
         "difficulty": difficulty
     }
     
@@ -215,6 +225,7 @@ async function sendPlayerMove(currentFen, playerMove, modelKey = 'best_model', d
             fen: currentFen,
             player_move: playerMove,
             model: modelKey,
+            engine: 'hybrid',
             difficulty: difficulty
         });
 
@@ -237,6 +248,7 @@ async function requestAiFirst(startingFen, modelKey = 'best_model', difficulty =
         const response = await axios.post(`${API_BASE}/ai-move-first`, {
             fen: startingFen,
             model: modelKey,
+            engine: 'expert',
             difficulty: difficulty
         });
         
