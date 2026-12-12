@@ -1,31 +1,20 @@
-"""Adversarial Monte Carlo tree search using the fuzzy expert at leaf nodes."""
+"""Tìm nước đi bằng alpha-beta, chấm lá bằng hệ mờ.
+
+Giữ tên file, hàm search() và SearchResult cũ để CLI/GUI/API không phải sửa.
+"""
 
 from __future__ import annotations
 
 import math
-import random
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import chess
 
+from .features import PIECE_VALUES
 from .fuzzy_expert import evaluate
 
-
-@dataclass
-class Node:
-    board: chess.Board
-    move: chess.Move | None = None
-    parent: "Node | None" = None
-    children: list["Node"] = field(default_factory=list)
-    unexpanded: list[chess.Move] = field(default_factory=list)
-    visits: int = 0
-    value_sum: float = 0.0
-
-    def __post_init__(self) -> None:
-        if not self.unexpanded and not self.board.is_game_over(claim_draw=True):
-            self.unexpanded = list(self.board.legal_moves)
-
+MATE = 10_000.0
 
 @dataclass
 class SearchResult:
@@ -34,6 +23,10 @@ class SearchResult:
     simulations: int
     elapsed: float
     candidates: list[tuple[chess.Move, int, float]]
+
+
+class _Stop(Exception):
+    pass
 
 
 def _terminal_value(board: chess.Board, root_side: chess.Color) -> float:
@@ -45,33 +38,48 @@ def _terminal_value(board: chess.Board, root_side: chess.Color) -> float:
     return 1.0 if outcome.winner == root_side else -1.0
 
 
-def _rollout(board: chess.Board, root_side: chess.Color, depth: int, rng: random.Random) -> float:
-    state = board.copy(stack=True)
-    for _ in range(depth):
-        if state.is_game_over(claim_draw=True):
-            return _terminal_value(state, root_side)
-        moves = list(state.legal_moves)
-        # Cheap tactical bias: captures and checks are more likely in a rollout.
-        weights: list[float] = []
-        for move in moves:
-            weight = 1.0
-            if state.is_capture(move):
-                victim = state.piece_at(move.to_square)
-                if victim is None and state.is_en_passant(move):
-                    victim_value = 1
-                else:
-                    victim_value = victim.piece_type if victim else 0
-                attacker = state.piece_at(move.from_square)
-                attacker_value = attacker.piece_type if attacker else 1
-                weight += 1.5 + max(0, victim_value - attacker_value) * 0.35
-            state.push(move)
-            if state.is_check():
-                weight += 1.0
-            state.pop()
-            weights.append(weight)
-        state.push(rng.choices(moves, weights=weights, k=1)[0])
-    score, _ = evaluate(state, root_side)
-    return score
+def _alphabeta(board, depth, alpha, beta, ply, limits) -> float:
+    """Điểm theo bên đang đi. limits = [số lần chấm, ngân sách, hạn giờ, được dừng]."""
+    if limits[3] and (limits[0] >= limits[1] or time.monotonic() >= limits[2]):
+        raise _Stop
+    moves = list(board.legal_moves)
+    if not moves:
+        return -MATE + ply if board.is_check() else 0.0
+    if board.is_insufficient_material() or board.halfmove_clock >= 100 or board.is_repetition(2):
+        return 0.0
+
+    best = -MATE
+    # Hết độ sâu thì chỉ tính tiếp các nước ăn quân (hoặc đỡ chiếu) rồi mới chấm.
+    if depth <= 0 and (not board.is_check() or depth <= -4):
+        material = sum(
+            PIECE_VALUES[p.piece_type] * (1 if p.color == board.turn else -1)
+            for p in board.piece_map().values()
+        )
+        limits[0] += 1
+        best = material + 1.5 * evaluate(board, board.turn)[0]
+        if best >= beta or depth <= -6:
+            return best
+        alpha = max(alpha, best)
+        moves = [m for m in moves if board.is_capture(m) or m.promotion]
+
+    # Thử trước: ăn quân lớn bằng quân nhỏ, phong cấp.
+    moves.sort(
+        key=lambda m: (
+            10 * PIECE_VALUES[board.piece_type_at(m.to_square) or chess.PAWN]
+            - PIECE_VALUES[board.piece_type_at(m.from_square)] + 20
+            if board.is_capture(m) else 0
+        ) + (90 if m.promotion == chess.QUEEN else 0),
+        reverse=True,
+    )
+    for move in moves:
+        board.push(move)
+        score = -_alphabeta(board, depth - 1, -beta, -alpha, ply + 1, limits)
+        board.pop()
+        best = max(best, score)
+        alpha = max(alpha, score)
+        if alpha >= beta:
+            break
+    return best
 
 
 def search(
@@ -82,74 +90,49 @@ def search(
     time_limit: float | None = None,
     seed: int | None = None,
 ) -> SearchResult | None:
-    """Search from the current position. Returns None for a terminal position."""
+    """Search from the current position. Returns None for a terminal position.
+
+    `simulations` x 10 là số thế cờ tối đa được chấm. `rollout_depth` và
+    `exploration` chỉ giữ lại cho tương thích, alpha-beta không dùng.
+    """
     if board.is_game_over(claim_draw=True):
         return None
     if simulations < 1:
         raise ValueError("simulations must be at least 1")
-    root_side = board.turn
-    root = Node(board.copy(stack=True))
-    rng = random.Random(seed)
     start = time.monotonic()
-    completed = 0
 
-    while completed < simulations:
-        if time_limit is not None and completed and time.monotonic() - start >= time_limit:
+    deadline = start + time_limit if time_limit is not None else math.inf
+    limits = [0, simulations * 10, deadline, False]
+    scores = {move: 0.0 for move in board.legal_moves}
+    order = list(scores)
+
+    for depth in range(1, 21):
+        work = board.copy()
+        current, alpha = {}, -MATE
+        try:
+            for move in order:
+                work.push(move)
+                score = -_alphabeta(work, depth - 1, -MATE, -alpha, 1, limits)
+                work.pop()
+                # Nước không vượt alpha chỉ có cận trên: xếp sau nước tốt nhất.
+                current[move] = score if score > alpha else min(score, alpha - 0.01)
+                alpha = max(alpha, score)
+        except _Stop:
             break
-        node = root
-        state = board.copy(stack=True)
+        scores = current
+        order.sort(key=scores.get, reverse=True)
+        limits[3] = True  # luôn tính xong độ sâu 1 rồi mới được dừng
+        if abs(alpha) > MATE - 100:
+            break
 
-        # Selection: each side maximizes its own outcome in this zero-sum game.
-        while not node.unexpanded and node.children and not state.is_game_over(claim_draw=True):
-            maximize = state.turn == root_side
-            log_parent = math.log(max(1, node.visits))
-            def uct(child: Node) -> float:
-                if child.visits == 0:
-                    return float("inf")
-                mean = child.value_sum / child.visits
-                exploitation = mean if maximize else -mean
-                return exploitation + exploration * math.sqrt(log_parent / child.visits)
-            node = max(node.children, key=uct)
-            assert node.move is not None
-            state.push(node.move)
+    def value(score):  # đổi về [-1, 1] như giao diện cũ mong đợi
+        if abs(score) > MATE - 100:
+            return math.copysign(1.0, score)
+        return 0.95 * math.tanh(score / 4)
 
-        # Expansion
-        if node.unexpanded and not state.is_game_over(claim_draw=True):
-            move = rng.choice(node.unexpanded)
-            node.unexpanded.remove(move)
-            state.push(move)
-            child = Node(state.copy(stack=True), move=move, parent=node)
-            node.children.append(child)
-            node = child
-
-        value = _terminal_value(state, root_side) if state.is_game_over(claim_draw=True) else _rollout(
-            state, root_side, rollout_depth, rng
-        )
-        while node is not None:
-            node.visits += 1
-            node.value_sum += value
-            node = node.parent
-        completed += 1
-
-    if not root.children:
-        # A very short time limit can expire before a simulation; still return legal output.
-        move = rng.choice(list(board.legal_moves))
-        return SearchResult(move, 0.0, 0, time.monotonic() - start, [(move, 0, 0.0)])
-    ranked = sorted(
-        root.children,
-        key=lambda child: (child.visits, child.value_sum / child.visits if child.visits else -1),
-        reverse=True,
-    )
     candidates = [
-        (child.move, child.visits, child.value_sum / child.visits if child.visits else 0.0)
-        for child in ranked[:5]
-        if child.move is not None
+        (move, max(1, round(100 * math.exp(scores[move] - scores[order[0]]))), value(scores[move]))
+        for move in order[:5]
     ]
-    best = ranked[0]
-    return SearchResult(
-        best.move,
-        best.value_sum / best.visits if best.visits else 0.0,
-        completed,
-        time.monotonic() - start,
-        candidates,
-    )
+    return SearchResult(order[0], value(scores[order[0]]), limits[0],
+                        time.monotonic() - start, candidates)
