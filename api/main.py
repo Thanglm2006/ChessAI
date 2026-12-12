@@ -6,7 +6,6 @@ Fast, lightweight, developer-friendly backend v1.0.0
 import sys
 import os
 import math
-import random
 import asyncio
 from typing import Optional, List, Dict, Any, Literal
 from concurrent.futures import ThreadPoolExecutor
@@ -200,6 +199,10 @@ class AIFirstRequest(BaseModel):
     engine: Literal["rl", "expert", "hybrid"] = Field(default="rl", description="Move engine: RL checkpoint, fuzzy expert system, or a blend of both.")
     difficulty: Optional[int] = Field(default=3, ge=1, le=4, description="Difficulty levels: 1 to 4.")
 
+class EngineValidationRequest(BaseModel):
+    engine: Literal["rl", "expert", "hybrid"]
+    model: Optional[str] = None
+
 class LegalMovesRequest(BaseModel):
     fen: str = Field(default=chess.STARTING_FEN)
 
@@ -233,13 +236,13 @@ def _get_rl_move(board: chess.Board, difficulty: int = 3, model_key: str = None)
     if not legal:
         return None, 0.0, []
 
-    # Resolve active model
+    # A requested checkpoint must never silently become another model.
     model_key = model_key or DEFAULT_MODEL
-    entry = MODELS.get(model_key) or (MODELS.get(DEFAULT_MODEL) if DEFAULT_MODEL else None)
-    
+    if not model_key:
+        raise RuntimeError("No RL checkpoint is loaded.")
+    entry = MODELS.get(model_key)
     if not entry:
-        chosen = random.choice(legal)
-        return chosen.uci(), 0.0, [{"uci": chosen.uci(), "san": board.san(chosen), "prob": 1.0}]
+        raise ValueError(f"RL checkpoint '{model_key}' is not loaded.")
 
     net = entry['net']
 
@@ -337,6 +340,30 @@ def _get_expert_move(board: chess.Board, difficulty: int) -> tuple[Optional[str]
     return result.move.uci(), result.score, candidates
 
 
+def _resolve_model_key(engine: str, requested_model: Optional[str]) -> Optional[str]:
+    if engine == "expert":
+        return None
+    model_key = requested_model or DEFAULT_MODEL
+    if not model_key:
+        raise HTTPException(status_code=503, detail="No RL checkpoint is loaded.")
+    if model_key not in MODELS:
+        raise HTTPException(status_code=404, detail=f"RL checkpoint '{model_key}' is not loaded.")
+    return model_key
+
+
+def _validate_engine(engine: str, model_key: Optional[str]) -> None:
+    board = chess.Board()
+    if engine in ("rl", "hybrid"):
+        entry = MODELS.get(model_key or "")
+        if not entry:
+            raise ValueError(f"RL checkpoint '{model_key}' is not loaded.")
+        tensor = torch.from_numpy(encoder.board_to_tensor(board)).unsqueeze(0).to(device)
+        with torch.no_grad():
+            entry["net"](tensor)
+    if engine in ("expert", "hybrid"):
+        evaluate_expert(board, board.turn)
+
+
 def get_ai_move(
     board: chess.Board,
     difficulty: int = 3,
@@ -422,8 +449,23 @@ async def list_engines():
         ],
     }
 
+
+@app.post("/api/validate")
+async def validate_engine(req: EngineValidationRequest = Body(...)):
+    model_key = _resolve_model_key(req.engine, req.model)
+    try:
+        async with gpu_semaphore:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(chess_executor, _validate_engine, req.engine, model_key)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Engine validation failed: {str(e)}")
+    return {"valid": True, "engine": req.engine, "model": model_key}
+
 @app.post("/api/move", response_model=ChessMoveResponse)
 async def make_move(req: ChessMoveRequest = Body(...)):
+    model_key = _resolve_model_key(req.engine, req.model)
     try:
         if req.move_history:
             board = chess.Board()
@@ -479,8 +521,6 @@ async def make_move(req: ChessMoveRequest = Body(...)):
         )
 
     difficulty = req.difficulty if req.difficulty is not None else 3
-    model_key = req.model if req.model in MODELS else DEFAULT_MODEL
-
     try:
         async with gpu_semaphore:
             loop = asyncio.get_running_loop()
@@ -521,6 +561,7 @@ async def make_move(req: ChessMoveRequest = Body(...)):
 
 @app.post("/api/ai-move-first", response_model=ChessMoveResponse)
 async def ai_move_first(req: AIFirstRequest = Body(...)):
+    model_key = _resolve_model_key(req.engine, req.model)
     try:
         board = chess.Board(req.fen)
     except Exception as e:
@@ -537,8 +578,6 @@ async def ai_move_first(req: AIFirstRequest = Body(...)):
         )
 
     difficulty = req.difficulty if req.difficulty is not None else 3
-    model_key = req.model if req.model in MODELS else DEFAULT_MODEL
-
     try:
         async with gpu_semaphore:
             loop = asyncio.get_running_loop()
