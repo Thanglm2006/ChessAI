@@ -55,28 +55,6 @@ def evaluate(board: chess.Board, side: chess.Color) -> tuple[float, list[Rule]]:
     values = {chess.PAWN: 1.0, chess.KNIGHT: 3.2, chess.BISHOP: 3.3,
               chess.ROOK: 5.0, chess.QUEEN: 9.0, chess.KING: 0.0}
 
-    # Quân treo: bên đang đi thử từng nước ăn, hai bên ăn lại bằng quân rẻ nhất.
-    best_gain = 0.0
-    for move in list(board.legal_moves):
-        if not board.is_capture(move):
-            continue
-        square = move.to_square
-        gains = [values[board.piece_type_at(square) or chess.PAWN]]
-        line = board.copy(stack=False)
-        line.push(move)
-        while True:
-            replies = list(line.generate_legal_captures(to_mask=chess.BB_SQUARES[square]))
-            if not replies:
-                break
-            reply = min(replies, key=lambda m: values[line.piece_type_at(m.from_square)] or 100.0)
-            gains.append(values[line.piece_type_at(square)])
-            line.push(reply)
-        answer = 0.0
-        for gain in reversed(gains[1:]):
-            answer = max(0.0, gain - answer)
-        best_gain = max(best_gain, gains[0] - answer)
-    f["hanging"] = best_gain if board.turn == side else -best_gain
-
     # An toàn vua: hiệu giữa hai bên.
     king = f["king_danger"] - extract_features(board, other)["king_danger"]
 
@@ -114,11 +92,10 @@ def evaluate(board: chess.Board, side: chess.Color) -> tuple[float, list[Rule]]:
              rooks=rooks, bishops=bishops, central=central)
 
     # _trap với c = d = vô cực là hàm dốc: ưu thế càng lớn không bị giảm lại.
+    # Vật chất và quân treo đã do alpha-beta + quiescence trong mcts.py xử lý.
     inf = math.inf
     check = board.is_check()
     rules = [
-        Rule("Hơn quân tạo ưu thế vật chất", _trap(f["material"], 0.0, 9.0, inf, inf), 1.60),
-        Rule("Kém quân làm giảm ưu thế", _trap(-f["material"], 0.0, 9.0, inf, inf), -1.60),
         Rule("Vua mình bị đe dọa nhiều hơn", _trap(king, 0.0, 3.0, inf, inf), -0.82),
         Rule("Vua đối phương bị đe dọa nhiều hơn", _trap(-king, 0.0, 3.0, inf, inf), 0.82),
         Rule("Đang bị chiếu", float(check and board.turn == side), -0.35),
@@ -130,7 +107,6 @@ def evaluate(board: chess.Board, side: chess.Color) -> tuple[float, list[Rule]]:
         ("center", 0.0, 3.0, 0.34, "Kiểm soát trung tâm", "Đối phương kiểm soát trung tâm"),
         ("mobility", 0.0, 0.5, 0.22, "Có nhiều nước đi cơ động", "Bị hạn chế nước đi"),
         ("activity", 0.0, 4.0, 0.26, "Quân hoạt động tích cực", "Quân đối phương tích cực hơn"),
-        ("hanging", 0.0, 9.0, 1.60, "Sắp ăn lời quân", "Sắp mất quân"),
         ("development", 0.0, 3.0, 0.20, "Phát triển quân tốt", "Chậm phát triển quân"),
         ("passed_pawn", 0.1, 0.875, 0.62, "Tốt thông có khả năng phong cấp", "Tốt thông đối phương nguy hiểm"),
         ("structure", 0.0, 3.0, 0.25, "Cấu trúc tốt vững hơn", "Cấu trúc tốt yếu hơn"),

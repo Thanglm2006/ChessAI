@@ -54,10 +54,7 @@ def _passed_pawn_progress(board: chess.Board, color: chess.Color) -> float:
 
 
 def extract_features(board: chess.Board, side: chess.Color) -> dict[str, float]:
-    """Return signed strategic features from ``side``'s point of view.
-
-    Quân treo phụ thuộc lượt đi nên được tính trong fuzzy_expert.evaluate().
-    """
+    """Return signed strategic features from ``side``'s point of view."""
     other = not side
     mat = _material(board, side) - _material(board, other)
     mobility_board = board.copy(stack=False)
