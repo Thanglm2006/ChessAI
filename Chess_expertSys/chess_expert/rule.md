@@ -620,7 +620,18 @@ Vật chất (`+3.2`) vẫn được cộng một lần duy nhất ở `mcts.py`
 | Điểm khai cuộc mất đột ngột ở nước 11 | Giảm dần theo giai đoạn ván |
 | Chấm lá tốn kém | Tính các đặc trưng một lần, dùng lại |
 | Không nhớ thế đã tính | Thêm bảng băm (transposition table) |
-| Trọng số chỉnh tay | Cho các phiên bản đấu nhau để chọn |
+| Trọng số chỉnh tay | **Đã thêm công cụ thử nghiệm (`tournament.py`)** — cho 4 bộ trọng số (`baseline`, `king_passed`, `center_active`, `balanced_tuned`) đấu vòng tròn đổi màu Trắng/Đen qua `python -m chess_expert.tournament` để đối chiếu điểm số mà vẫn giữ nguyên bộ trọng số gốc trong `fuzzy_expert.py` |
+
+### Cách chạy đấu vòng tròn các bộ trọng số
+
+Script độc lập `chess_expert/tournament.py` thử nghiệm 4 phiên bản trọng số trên 4 thế khai cuộc (`Khởi đầu chuẩn`, `Italian`, `Sicilian`, `Queen's Gambit`), mỗi cặp đấu 2 ván đổi màu (tổng 48 ván, chạy song song đa tiến trình):
+
+```powershell
+cd "d:\he cc sv\ChessAI\Chess_expertSys"
+python -m chess_expert.tournament
+```
+
+Có thể chỉnh nhanh tốc độ/độ sâu bằng tham số `--simulations`, `--time-limit`, `--max-plies` và `--workers`.
 
 ---
 
