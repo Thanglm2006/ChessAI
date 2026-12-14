@@ -1,7 +1,6 @@
 # Giải thích máy chơi cờ: Alpha-beta và hệ chuyên gia mờ
 
-Tài liệu học cho ba file `mcts.py`, `features.py`, `fuzzy_expert.py`.
-Các ví dụ số được tính tay theo công thức, chưa chạy thử trên code.
+Tài liệu học cho các file `mcts.py`, `features.py`, `fuzzy_expert.py` và `tournament.py`.
 
 ---
 
@@ -15,7 +14,7 @@ Các ví dụ số được tính tay theo công thức, chưa chạy thử trê
 6. Lý thuyết logic mờ
 7. Giải thích `fuzzy_expert.py`
 8. Ví dụ tính điểm
-9. Hạn chế và hướng cải tiến
+9. Thử nghiệm trọng số (`tournament.py`) và hướng cải tiến
 10. Câu hỏi tự kiểm tra
 
 ---
@@ -391,14 +390,9 @@ Ví dụ `_trap(1.5, 0, 3, ∞, ∞) = 0.5`.
 
 Nếu `board.outcome(claim_draw=True)` có kết quả, hàm trả ngay 0, 1 hoặc -1.
 
-### 7.2. Bỏ `hanging` (quân treo) và hai luật vật chất
+### 7.2. Phạm vi đánh giá thế trận
 
-Trước đây `fuzzy_expert.py` có phần tính SEE (`hanging`) và hai luật vật chất (`Hơn quân` / `Kém quân`), nhưng đã được bỏ để tránh trùng lặp với `mcts.py`:
-
-- **Vật chất** đã được `mcts.py` cộng trực tiếp một lần trong công thức `best = material + 1.5 * evaluate(...)`.
-- **Quân treo** đã được giải quyết bởi **quiescence search** trong `mcts.py` (tiếp tục xét chuỗi ăn quân và phong cấp ở nút lá), đồng thời bỏ vòng lặp SEE giúp hàm `evaluate()` chạy nhanh hơn đáng kể.
-
-Vì vậy, `fuzzy_expert.py` hiện tập trung hoàn toàn vào **đánh giá thế trận (positional)** và **an toàn vua**.
+Trong kiến trúc hiện tại, phần lực lượng (`material`) và xử lý chuỗi ăn quân/phong cấp (`quiescence search`) do `mcts.py` đảm nhiệm trực tiếp tại nút lá. Do đó `fuzzy_expert.py` tập trung hoàn toàn vào **đánh giá thế trận (positional)** và **an toàn vua**, tránh trùng lặp với tầng tìm kiếm.
 
 ### 7.3. Các đặc trưng bổ sung
 
@@ -417,7 +411,7 @@ Vì vậy, `fuzzy_expert.py` hiện tập trung hoàn toàn vào **đánh giá t
 
 ### 7.4. Bộ luật: giải thích từng luật
 
-Hiện có **28 luật**: 4 luật viết riêng và 12 cặp đối xứng (đã bỏ 2 luật vật chất và cặp luật `hanging`).
+Có **28 luật**: 4 luật viết riêng và 12 cặp đối xứng.
 
 **Cách đọc mỗi luật**
 
@@ -606,32 +600,40 @@ Giả sử material = +3.2, king = +1.5, các đặc trưng khác bằng 0.
 
 S = -0.410, tanh(-0.410) ≈ -0.388, điểm = 3.2 + 1.425 × (-0.388) ≈ **+2.65**.
 
-Vật chất (`+3.2`) vẫn được cộng một lần duy nhất ở `mcts.py`, còn hệ mờ điều chỉnh trừ khoảng `0.55` tốt vì Vua hở (không bị tính vật chất hai lần).
+Vật chất (`+3.2`) được cộng ở `mcts.py`, còn hệ mờ điều chỉnh trừ khoảng `0.55` tốt vì Vua hở.
 
 ---
 
-## 9. Hạn chế và hướng cải tiến
+## 9. Thử nghiệm trọng số (`tournament.py`) và hướng cải tiến
 
-| Hạn chế | Trạng thái / Hướng sửa |
+### 9.1. Đấu vòng tròn chọn bộ trọng số (`tournament.py`)
+
+Để kiểm chứng các phương án trọng số luật mờ thay vì chỉ chỉnh tay cảm tính, module `chess_expert/tournament.py` cho **4 phiên bản** đấu vòng tròn trên 4 thế khai cuộc (`Khởi đầu chuẩn`, `Italian`, `Sicilian`, `Queen's Gambit`), mỗi cặp đấu 2 ván đổi màu Trắng/Đen (tổng 48 ván, chạy song song đa tiến trình):
+
+| Phiên bản | Trọng tâm điều chỉnh |
 |---|---|
-| Vật chất tính hai lần | **Đã sửa** — đã bỏ hai luật vật chất khỏi `fuzzy_expert.py` |
-| `hanging` chồng lên quiescence | **Đã sửa** — đã bỏ cặp luật `hanging` và phần tính SEE khỏi `fuzzy_expert.py` |
-| Ngưỡng tàn cuộc tắt an toàn vua khi còn Hậu + Tượng | Xét thêm điều kiện còn Hậu |
-| Điểm khai cuộc mất đột ngột ở nước 11 | Giảm dần theo giai đoạn ván |
-| Chấm lá tốn kém | Tính các đặc trưng một lần, dùng lại |
-| Không nhớ thế đã tính | Thêm bảng băm (transposition table) |
-| Trọng số chỉnh tay | **Đã thêm công cụ thử nghiệm (`tournament.py`)** — cho 4 bộ trọng số (`baseline`, `king_passed`, `center_active`, `balanced_tuned`) đấu vòng tròn đổi màu Trắng/Đen qua `python -m chess_expert.tournament` để đối chiếu điểm số mà vẫn giữ nguyên bộ trọng số gốc trong `fuzzy_expert.py` |
+| `baseline` | Bộ trọng số chuẩn trong `fuzzy_expert.py` |
+| `king_passed` | Tăng ưu tiên an toàn Vua (`king=1.15`, `check=0.45`) và Tốt thông (`passed_pawn=0.85`) |
+| `center_active` | Tăng ưu tiên trung tâm (`center=0.55`), hoạt động quân (`activity=0.42`) và cơ động (`mobility=0.34`) |
+| `balanced_tuned` | Tăng cân bằng các yếu tố thế trận (`king=0.95`, `center=0.45`, `passed_pawn=0.72`, `structure=0.35`) |
 
-### Cách chạy đấu vòng tròn các bộ trọng số
-
-Script độc lập `chess_expert/tournament.py` thử nghiệm 4 phiên bản trọng số trên 4 thế khai cuộc (`Khởi đầu chuẩn`, `Italian`, `Sicilian`, `Queen's Gambit`), mỗi cặp đấu 2 ván đổi màu (tổng 48 ván, chạy song song đa tiến trình):
+Chạy thử nghiệm:
 
 ```powershell
 cd "d:\he cc sv\ChessAI\Chess_expertSys"
 python -m chess_expert.tournament
 ```
 
-Có thể chỉnh nhanh tốc độ/độ sâu bằng tham số `--simulations`, `--time-limit`, `--max-plies` và `--workers`.
+Có thể điều chỉnh tốc độ/độ sâu bằng các tham số `--simulations`, `--time-limit`, `--max-plies` và `--workers`.
+
+### 9.2. Hạn chế hiện tại và hướng phát triển
+
+| Hạn chế | Hướng cải tiến |
+|---|---|
+| Ngưỡng tàn cuộc tắt an toàn vua khi còn Hậu + Tượng | Xét thêm điều kiện còn Hậu |
+| Điểm khai cuộc mất đột ngột ở nước 11 | Giảm dần theo giai đoạn ván |
+| Chấm lá tốn kém | Tính các đặc trưng một lần, dùng lại |
+| Không nhớ thế đã tính | Thêm bảng băm (transposition table) |
 
 ---
 
